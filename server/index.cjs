@@ -4,6 +4,8 @@ const root=path.resolve(__dirname,'..'),jobs=new Map(),attempts=new Map();let ru
 const password=process.env.APP_PASSWORD,port=Number(process.env.PORT||3001),ttl=3600000;
 if(!password||password.length<8)throw Error('Configure APP_PASSWORD com pelo menos 8 caracteres.');
 const sessions=require('./session.cjs').sessionAuth(password);
+// Lê só a data de validade (claim exp) do JWT do Melhor Envio; nunca registra o token.
+function meTokenExpiry(){try{const part=String(process.env.MELHOR_ENVIO_TOKEN||'').split('.')[1];if(!part)return null;const exp=Number(JSON.parse(Buffer.from(part,'base64url').toString('utf8')).exp);return Number.isFinite(exp)&&exp>0?new Date(exp*1000):null;}catch{return null;}}
 function json(res,status,data){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(data));}
 function authorized(req){const token=String(req.headers.cookie||'').split(';').map(v=>v.trim()).find(v=>v.startsWith('dtf_session='))?.slice(12);return sessions.verify(token);}
 function sameOrigin(req){const origin=req.headers.origin;return !origin||origin===`${req.headers['x-forwarded-proto']||'http'}://${req.headers.host}`;}
@@ -48,13 +50,15 @@ const server=http.createServer(async(req,res)=>{try{
   const token=sessions.create();res.writeHead(303,{'Cache-Control':'no-store','Set-Cookie':`dtf_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800${process.env.NODE_ENV==='production'?'; Secure':''}`,'Location':'/montadora/'});res.end();return;
  }
  if(!authorized(req)){if(url.pathname.startsWith('/api/'))json(res,401,{error:'Entre novamente no aplicativo.'});else{res.writeHead(302,{Location:'/login'});res.end();}return;}
- if(url.pathname==='/api/capabilities'){json(res,200,{cloudExport:true,freight:!!process.env.MELHOR_ENVIO_TOKEN,maxPixels:600000000});return;}
+ if(url.pathname==='/api/capabilities'){json(res,200,{cloudExport:true,freight:!!process.env.MELHOR_ENVIO_TOKEN,freightTokenExpiresAt:meTokenExpiry()?.toISOString()||null,maxPixels:600000000});return;}
  if(url.pathname==='/api/freight'&&req.method==='POST'){
   if(!process.env.MELHOR_ENVIO_TOKEN||!process.env.FREIGHT_ORIGIN_ZIP){json(res,503,{error:'Conecte o Melhor Envio e configure o CEP de origem no servidor para ativar a consulta.'});return;}
   let body='';for await(const b of req){body+=b;if(body.length>4096)throw Error('Consulta inválida.');}const q=JSON.parse(body);
   if(!/^\d{8}$/.test(q.zip)||!['width','height','length','weight'].every(k=>Number.isFinite(q[k])&&q[k]>0&&q[k]<1000)||!Number.isFinite(q.insurance)||q.insurance<0||q.insurance>100000)throw Error('Confira CEP, dimensões, peso e valor do produto.');
   const upstream=await fetch('https://www.melhorenvio.com.br/api/v2/me/shipment/calculate',{method:'POST',signal:AbortSignal.timeout(25000),headers:{Authorization:'Bearer '+process.env.MELHOR_ENVIO_TOKEN,'Content-Type':'application/json',Accept:'application/json','User-Agent':'DTFUVStudio ('+(process.env.SUPPORT_EMAIL||'suporte@dtfuvmania.com.br')+')'},body:JSON.stringify({from:{postal_code:process.env.FREIGHT_ORIGIN_ZIP},to:{postal_code:q.zip},volumes:[{width:q.width,height:q.height,length:q.length,weight:q.weight,insurance:q.insurance}]})});
-  if(!upstream.ok){json(res,502,{error:'Melhor Envio indisponível ou acesso inválido. Confira a conexão e tente novamente.'});return;}
+  if(!upstream.ok){const detail=(await upstream.text().catch(()=>'')).replace(/\s+/g,' ').slice(0,200),exp=meTokenExpiry();console.error(`Melhor Envio respondeu ${upstream.status}${exp?` (token expira/expirou em ${exp.toISOString()})`:''}: ${detail}`);
+   if(upstream.status===401||upstream.status===403){json(res,502,{error:exp&&exp<new Date()?`O token do Melhor Envio venceu em ${exp.toLocaleDateString('pt-BR',{timeZone:'America/Sao_Paulo'})}. Gere um novo token no painel do Melhor Envio (Integrações > Permissões de acesso) e atualize MELHOR_ENVIO_TOKEN no Railway.`:'O Melhor Envio recusou o token (expirado, revogado ou sem a permissão de cotação). Gere um novo token no painel do Melhor Envio (Integrações > Permissões de acesso) e atualize MELHOR_ENVIO_TOKEN no Railway.'});return;}
+   json(res,502,{error:`Melhor Envio indisponível (erro ${upstream.status}). Tente novamente em alguns minutos.`});return;}
   const result=await upstream.json();if(!Array.isArray(result))throw Error('Resposta inválida do Melhor Envio.');
   json(res,200,{options:result.filter(r=>!r.error).flatMap(r=>{const price=Number(r.custom_price??r.price),days=Number(r.custom_delivery_time??r.delivery_time);return Number.isFinite(price)&&price>=0&&Number.isFinite(days)&&days>=0?[{carrier:r.company?.name||'',service:r.name,price,days:q.extraDay!==false&&days===1?2:days}]:[];})});return;
  }
@@ -77,5 +81,5 @@ const server=http.createServer(async(req,res)=>{try{
  res.setHeader('Content-Type',types[path.extname(target)]||'application/octet-stream');res.setHeader('Cache-Control','no-cache');await pipeline(fs.createReadStream(target),res);
 }catch(e){if(!res.headersSent)json(res,e.code==='ENOENT'?404:400,{error:e.code==='ENOENT'?'Arquivo não encontrado.':e.message});else res.destroy();}});
 setInterval(()=>{for(const [id,j]of jobs)if(Date.now()-j.created>ttl&&!['rendering','uploading'].includes(j.status)){jobs.delete(id);fsp.rm(j.dir,{recursive:true,force:true}).catch(()=>{});}for(const [id,a]of attempts)if(a.until<Date.now())attempts.delete(id);},60000).unref();
-if(require.main===module)server.listen(port,'0.0.0.0',()=>console.log('DTFUVStudio listening on '+port));
+if(require.main===module)server.listen(port,'0.0.0.0',()=>{console.log('DTFUVStudio listening on '+port);if(process.env.MELHOR_ENVIO_TOKEN){const exp=meTokenExpiry();console.log(exp?`Melhor Envio: token ${exp<new Date()?'VENCIDO desde':'válido até'} ${exp.toISOString()}`:'Melhor Envio: validade do token não identificada');}});
 module.exports={validate,server};

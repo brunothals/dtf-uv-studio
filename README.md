@@ -194,6 +194,8 @@ A opção **Acrescentar R$ 2,00 em cada cotação de frete** soma R$ 2,00 a toda
 
 Para ativar no servidor, configurar com segurança `MELHOR_ENVIO_TOKEN` (autorização válida com permissão de cotação), `FREIGHT_ORIGIN_ZIP` (8 dígitos) e `SUPPORT_EMAIL`. Nenhum segredo deve entrar no GitHub. Sem essas credenciais, o app informa que a consulta não está conectada, e o frete manual continua disponível. Informar medidas/peso reais da embalagem; não confundir com a folha aberta. A opção marcada adiciona um dia **somente quando o prazo retornado for exatamente um dia útil**, mantendo os demais e separando produção de transporte. Usa preços e prazos personalizados da API quando disponíveis. Não há compra de etiquetas implementada.
 
+**Validade do token.** O token gerado no painel do Melhor Envio (Integrações > Permissões de acesso) vale 1 ano; tokens OAuth de aplicativo valem só 30 dias. Ao iniciar, o servidor registra no log apenas a data de validade do token (nunca o token). Se o Melhor Envio recusar o token (401/403), a cotação mostra a mensagem para gerar um novo e atualizar `MELHOR_ENVIO_TOKEN` no Railway; outros erros aparecem com o código no log.
+
 ## Aprovação e cadastro opcionais
 
 Trava proporcional restaura a relação original ao ser ativada, mantendo a largura atual; destravar permite largura/altura independentes. Cadastro de endereço/contato é opcional: campos vazios não aparecem na confirmação ou no JPG. Dados digitados ficam no formulário; a transferência voluntária calculadora → montadora mantém o mecanismo local de 24 horas já existente, sem dados na URL.
